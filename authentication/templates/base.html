@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="{% static 'authentication/app.css' %}">
   {% block extra_head %}{% endblock %}
 </head>
-<body>
+<body class="{% block body_class %}{% endblock %}">
   <div class="app-shell">
     <header class="topbar">
       <a class="brand" href="{% if user.is_authenticated %}{% url 'dashboard' %}{% else %}{% url 'login' %}{% endif %}"><span class="brand-mark">🛡️</span>SentryTrace <span>SECURE RESEARCH ACCESS</span></a>

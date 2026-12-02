@@ -35,6 +35,11 @@ if not SECRET_KEY:
 ALLOWED_HOSTS = [host.strip() for host in os.environ.get('SENTRYTRACE_ALLOWED_HOSTS', 'localhost,127.0.0.1,testserver' if DEBUG else '').split(',') if host.strip()]
 if not DEBUG and not ALLOWED_HOSTS:
     raise ImproperlyConfigured('Set SENTRYTRACE_ALLOWED_HOSTS when DEBUG is false.')
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get('SENTRYTRACE_CSRF_TRUSTED_ORIGINS', '').split(',')
+    if origin.strip()
+]
 
 
 # Application definition
@@ -93,19 +98,64 @@ DATABASES = {
     }
 }
 
-if os.environ.get('SENTRYTRACE_DATABASE_URL'):
-    db_url = urlsplit(os.environ['SENTRYTRACE_DATABASE_URL'])
-    if db_url.scheme not in {'postgres', 'postgresql'}:
-        raise ImproperlyConfigured('SENTRYTRACE_DATABASE_URL must be a PostgreSQL URL.')
-    db_query = parse_qs(db_url.query)
-    DATABASES['default'] = {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': unquote(db_url.path.lstrip('/')), 'USER': unquote(db_url.username or ''),
-        'PASSWORD': unquote(db_url.password or ''), 'HOST': db_url.hostname or '',
-        'PORT': db_url.port or 5432,
-        'CONN_MAX_AGE': int(os.environ.get('SENTRYTRACE_DB_CONN_MAX_AGE', '60')),
-        'OPTIONS': {key: values[-1] for key, values in db_query.items()},
-    }
+database_url = os.environ.get('SENTRYTRACE_DATABASE_URL', '').strip()
+if not DEBUG and not database_url:
+    raise ImproperlyConfigured(
+        'Set SENTRYTRACE_DATABASE_URL to a production MySQL or PostgreSQL database.'
+    )
+if database_url:
+    try:
+        db_url = urlsplit(database_url)
+        db_port = db_url.port
+    except ValueError as exc:
+        raise ImproperlyConfigured('SENTRYTRACE_DATABASE_URL is invalid.') from exc
+    db_name = unquote(db_url.path.lstrip('/'))
+    db_user = unquote(db_url.username or '')
+    db_password = unquote(db_url.password or '')
+    db_host = db_url.hostname or ''
+    try:
+        db_conn_max_age = int(os.environ.get('SENTRYTRACE_DB_CONN_MAX_AGE', '60'))
+    except ValueError as exc:
+        raise ImproperlyConfigured('SENTRYTRACE_DB_CONN_MAX_AGE must be an integer.') from exc
+    if db_conn_max_age < 0:
+        raise ImproperlyConfigured('SENTRYTRACE_DB_CONN_MAX_AGE cannot be negative.')
+    if not all((db_name, db_user, db_host)):
+        raise ImproperlyConfigured(
+            'SENTRYTRACE_DATABASE_URL must include a database name, user, and host.'
+        )
+
+    if db_url.scheme in {'postgres', 'postgresql'}:
+        DATABASES['default'] = {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': db_name,
+            'USER': db_user,
+            'PASSWORD': db_password,
+            'HOST': db_host,
+            'PORT': db_port or 5432,
+            'CONN_MAX_AGE': db_conn_max_age,
+            'CONN_HEALTH_CHECKS': True,
+            'OPTIONS': {key: values[-1] for key, values in parse_qs(db_url.query).items()},
+        }
+    elif db_url.scheme in {'mysql', 'mariadb'}:
+        DATABASES['default'] = {
+            'ENGINE': 'django.db.backends.mysql',
+            'NAME': db_name,
+            'USER': db_user,
+            'PASSWORD': db_password,
+            'HOST': db_host,
+            'PORT': db_port or 3306,
+            'CONN_MAX_AGE': db_conn_max_age,
+            'CONN_HEALTH_CHECKS': True,
+            'OPTIONS': {'charset': 'utf8mb4'},
+        }
+    else:
+        raise ImproperlyConfigured(
+            'SENTRYTRACE_DATABASE_URL must use a MySQL or PostgreSQL URL.'
+        )
+
+test_database_name = os.environ.get('SENTRYTRACE_TEST_DATABASE_NAME', '').strip()
+if test_database_name and DATABASES['default']['ENGINE'] == 'django.db.backends.mysql':
+    DATABASES['default']['TEST'] = {'NAME': test_database_name}
 
 if os.environ.get('SENTRYTRACE_REDIS_URL'):
     CACHES = {'default': {'BACKEND': 'django.core.cache.backends.redis.RedisCache',
@@ -150,29 +200,21 @@ USE_L10N = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
-STATIC_URL = 'static/'
-PROTECTED_DATA_ROOT = Path(os.environ.get(
-    'PROTECTED_DATA_ROOT',
-    os.environ.get('SENTRYTRACE_PROTECTED_DATA_ROOT', BASE_DIR / 'protected_data'),
-)).resolve()
-AUDIT_HEAD_FILE = Path(os.environ.get('SENTRYTRACE_AUDIT_HEAD_FILE', BASE_DIR / '.sentrytrace-audit-head')).resolve()
+STATIC_URL = '/static/'
+STATIC_ROOT = Path(
+    os.environ.get('SENTRYTRACE_STATIC_ROOT', '').strip() or BASE_DIR / 'staticfiles'
+).resolve()
+PROTECTED_DATA_ROOT = Path(
+    os.environ.get('PROTECTED_DATA_ROOT', '').strip()
+    or os.environ.get('SENTRYTRACE_PROTECTED_DATA_ROOT', '').strip()
+    or BASE_DIR / 'protected_data'
+).resolve()
+AUDIT_HEAD_FILE = Path(
+    os.environ.get('SENTRYTRACE_AUDIT_HEAD_FILE', '').strip()
+    or BASE_DIR / '.sentrytrace-audit-head'
+).resolve()
 
 
-# Email
-# https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
-
-EMAIL_HOST = os.environ.get('SENTRYTRACE_EMAIL_HOST', '')
-EMAIL_PORT = int(os.environ.get('SENTRYTRACE_EMAIL_PORT', '587'))
-EMAIL_HOST_USER = os.environ.get('SENTRYTRACE_EMAIL_USER', '')
-EMAIL_HOST_PASSWORD = os.environ.get('SENTRYTRACE_EMAIL_PASSWORD', '')
-EMAIL_USE_TLS = os.environ.get('SENTRYTRACE_EMAIL_USE_TLS', 'true').lower() == 'true'
-EMAIL_USE_SSL = os.environ.get('SENTRYTRACE_EMAIL_USE_SSL', 'false').lower() == 'true'
-DEFAULT_FROM_EMAIL = os.environ.get('SENTRYTRACE_DEFAULT_FROM_EMAIL', EMAIL_HOST_USER or 'sentrytrace@localhost')
-EMAIL_TIMEOUT = int(os.environ.get('SENTRYTRACE_EMAIL_TIMEOUT', '10'))
-EMAIL_BACKEND = os.environ.get(
-    'SENTRYTRACE_EMAIL_BACKEND',
-    'django.core.mail.backends.smtp.EmailBackend',
-)
 AUTH_USER_MODEL = 'authentication.User'
 # Redirect unauthenticated users to your named login route
 LOGIN_URL = '/login/'
@@ -184,6 +226,7 @@ CSRF_COOKIE_HTTPONLY = True
 
 if not DEBUG:
     SECURE_SSL_REDIRECT = True
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
     SECURE_HSTS_SECONDS = int(os.environ.get('SENTRYTRACE_HSTS_SECONDS', '31536000'))
@@ -191,3 +234,28 @@ if not DEBUG:
     SECURE_HSTS_PRELOAD = True
     SECURE_CONTENT_TYPE_NOSNIFF = True
     SECURE_REFERRER_POLICY = 'same-origin'
+
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'handlers': {
+        'console': {'class': 'logging.StreamHandler'},
+    },
+    'loggers': {
+        'django.request': {
+            'handlers': ['console'],
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'django.security': {
+            'handlers': ['console'],
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'sentrytrace': {
+            'handlers': ['console'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+    },
+}

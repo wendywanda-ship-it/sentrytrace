@@ -1,1 +1,94 @@
-{% extends 'base.html' %}{% block title %}Researcher dashboard · SentryTrace{% endblock %}{% block content %}<p class="tag">RESEARCH WORKSPACE</p><h1>Welcome, {{ request.user.full_name }}</h1><p>Your account is active. The files and folders listed below are limited by your assigned role.</p><section class="grid"><article class="stat-card"><span class="muted"><span class="stat-icon">🪪</span>Role</span><strong class="stat-value">{{ request.user.role|default:'Unassigned' }}</strong></article><article class="stat-card"><span class="muted"><span class="stat-icon">🏢</span>Department</span><strong class="stat-value">{{ request.user.department|default:'—' }}</strong></article></section><section class="panel"><h2>Folders you may view</h2><div class="table-wrap"><table><thead><tr><th>Project</th><th>Protected folder</th><th></th></tr></thead><tbody>{% for folder in visible_folders %}<tr><td>{{ folder.project_name }}</td><td><code>{{ folder.folder_path }}</code></td><td><a class="button small" href="{% url 'folder_action' folder.pk 'view' %}">Browse</a></td></tr>{% empty %}<tr><td class="empty" colspan="3">No folder access has been assigned yet.</td></tr>{% endfor %}</tbody></table></div></section>{% endblock %}
+{% extends 'base.html' %}
+{% load tz %}
+{% block title %}Research workspace · SentryTrace{% endblock %}
+{% block content %}
+<section class="workspace-hero">
+  <div>
+    <p class="tag">RESEARCH WORKSPACE · {% now "l, F j" %}</p>
+    <h1>Welcome, {{ request.user.full_name|default:request.user.username }}</h1>
+    <p>Your protected workspace, tailored to your role and folder permissions.</p>
+  </div>
+  <div class="button-row">
+    <a class="button" href="{% url 'folder_access' %}">Browse my folders</a>
+    <a class="button secondary" href="{% url 'mfa_verify' %}">MFA settings</a>
+  </div>
+</section>
+
+<section class="workspace-metrics" aria-label="Workspace summary">
+  <article class="workspace-metric">
+    <span class="workspace-metric-icon">📁</span>
+    <span class="muted">Available folders</span>
+    <strong>{{ folder_count }}</strong>
+    <span class="workspace-metric-note">Based on your current access</span>
+  </article>
+  <article class="workspace-metric workspace-metric--blue">
+    <span class="workspace-metric-icon">🛡️</span>
+    <span class="muted">Your role</span>
+    <strong class="workspace-metric-text">{{ request.user.role|default:'Unassigned' }}</strong>
+    <span class="workspace-metric-note">{{ request.user.department|default:'No department assigned' }}</span>
+  </article>
+  <article class="workspace-metric workspace-metric--green">
+    <span class="workspace-metric-icon">📋</span>
+    <span class="muted">Your recorded events</span>
+    <strong>{{ event_count }}</strong>
+    <span class="workspace-metric-note">Account activity in the audit history</span>
+  </article>
+</section>
+
+<div class="workspace-columns">
+  <section class="panel workspace-panel">
+    <div class="workspace-panel-heading">
+      <div><p class="tag">AUTHORIZED DATA</p><h2>Projects you can access</h2></div>
+      <span class="tag">{{ folder_count }} folders</span>
+    </div>
+    <div class="workspace-folder-grid">
+      {% for row in folder_rows %}
+      <article class="workspace-folder">
+        <div class="workspace-folder-mark">📂</div>
+        <div class="workspace-folder-info">
+          <h3>{{ row.folder.project_name }}</h3>
+          <code>{{ row.folder.folder_path }}</code>
+          <div class="workspace-permissions">
+            {% if row.permission.can_view %}<span class="tag ok">View</span>{% endif %}
+            {% if row.permission.can_edit %}<span class="tag ok">Edit</span>{% endif %}
+            {% if row.permission.can_copy %}<span class="tag ok">Copy</span>{% endif %}
+          </div>
+        </div>
+        <a class="button small" href="{% url 'folder_detail' row.folder.pk %}">Open project</a>
+      </article>
+      {% empty %}
+      <div class="workspace-empty">
+        <span class="workspace-empty-icon">🔐</span>
+        <strong>No folders shared yet</strong>
+        <p>Your administrator can assign folder access to your role.</p>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <aside class="workspace-side">
+    <section class="panel workspace-panel">
+      <div class="workspace-panel-heading"><div><p class="tag">RECENT ACTIVITY</p><h2>Your audit trail</h2></div></div>
+      <div class="workspace-timeline">
+        {% for event in recent_events %}
+        <article class="workspace-event">
+          <span class="workspace-event-dot {% if event.outcome == 'BLOCKED' %}workspace-event-dot--blocked{% elif event.outcome == 'FLAGGED' %}workspace-event-dot--flagged{% endif %}"></span>
+          <div>
+            <strong>{{ event.event_type|cut:"_"|capfirst }}</strong>
+            <p>{{ event.event_time|localtime|date:"M j, Y · H:i" }}</p>
+          </div>
+          <span class="tag {% if event.outcome == 'BLOCKED' %}blocked{% elif event.outcome == 'FLAGGED' %}flagged{% else %}ok{% endif %}">{{ event.outcome }}</span>
+        </article>
+        {% empty %}
+        <div class="workspace-empty workspace-empty--compact"><p>Your account activity will appear here.</p></div>
+        {% endfor %}
+      </div>
+    </section>
+    <section class="workspace-security">
+      <span class="workspace-security-icon">🔒</span>
+      <div><strong>Keep your account secure</strong><p>Use your authenticator app to verify sign-ins and review your MFA setup.</p></div>
+      <a href="{% url 'mfa_verify' %}" aria-label="Open MFA settings">→</a>
+    </section>
+  </aside>
+</div>
+{% endblock %}

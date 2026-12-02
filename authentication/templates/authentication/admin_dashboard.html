@@ -45,6 +45,17 @@
   .dash-alert-breakdown-low { color: #34d399; }
   .dash-legacy-stats { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 0 0 20px; padding: 10px 13px; border: 1px solid #263449; border-radius: 9px; background: rgba(30,41,59,.55); color: #94a3b8; font-size: 12px; }
   .dash-legacy-stats strong { color: #e2e8f0; font-weight: 700; }
+  .dash-briefing { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 16px; margin: 0 0 18px; padding: 18px 20px; border: 1px solid rgba(59,130,246,.3); border-radius: 12px; background: radial-gradient(ellipse at 10% 0%, rgba(59,130,246,.18), transparent 55%), linear-gradient(110deg, #17243a, #172033); }
+  .dash-briefing--urgent { border-color: rgba(239,68,68,.4); background: radial-gradient(ellipse at 10% 0%, rgba(239,68,68,.16), transparent 55%), linear-gradient(110deg, #2a1d2b, #172033); }
+  .dash-briefing-icon { display: grid; width: 44px; height: 44px; place-items: center; border: 1px solid rgba(96,165,250,.25); border-radius: 12px; background: rgba(59,130,246,.13); font-size: 21px; }
+  .dash-briefing--urgent .dash-briefing-icon { border-color: rgba(248,113,113,.3); background: rgba(239,68,68,.12); }
+  .dash-briefing-label { color: #93c5fd; font-size: 10px; font-weight: 700; letter-spacing: .12em; }
+  .dash-briefing--urgent .dash-briefing-label { color: #fca5a5; }
+  .dash-briefing h2 { margin: 3px 0; color: #f8fafc; font-size: 16px; }
+  .dash-briefing p { margin: 0; color: #94a3b8; font-size: 12px; }
+  .dash-briefing-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+  .dash-briefing-actions a { padding: 7px 10px; border: 1px solid #3b4d69; border-radius: 7px; color: #dbeafe; font-size: 11px; font-weight: 650; text-decoration: none; white-space: nowrap; }
+  .dash-briefing-actions a:hover { border-color: #60a5fa; background: rgba(59,130,246,.1); }
   .dash-middle { display: grid; grid-template-columns: minmax(0, 1.86fr) minmax(270px, 1fr); align-items: start; gap: 16px; margin-bottom: 16px; scroll-margin-top: 16px; }
   .dash-right-column { display: grid; gap: 16px; }
   .dash-card { min-width: 0; margin: 0 0 16px; padding: 18px; border: 1px solid #334155; border-radius: 12px; background: #1e293b; box-shadow: 0 4px 20px rgba(0,0,0,.4); scroll-margin-top: 16px; }
@@ -107,6 +118,8 @@
     .dash-sidebar a.active { border-left: 0; }
     .dash-main { padding: 20px 16px; }
     .dash-middle { grid-template-columns: 1fr; }
+    .dash-briefing { grid-template-columns: auto minmax(0, 1fr); }
+    .dash-briefing-actions { grid-column: 1 / -1; justify-content: flex-start; }
   }
   @media (max-width: 560px) {
     .dash-topbar { align-items: flex-start; flex-direction: column; }
@@ -152,16 +165,30 @@
       </div>
     </header>
 
+    <section class="dash-briefing{% if high_alerts %} dash-briefing--urgent{% endif %}" aria-label="Administrator priorities">
+      <span class="dash-briefing-icon">{% if high_alerts %}🚨{% elif pending_count %}👥{% else %}✨{% endif %}</span>
+      <div>
+        <span class="dash-briefing-label">OPERATIONS BRIEFING</span>
+        <h2>{% if high_alerts %}High-priority alerts need attention{% elif pending_count %}Registrations are waiting for review{% else %}Your security overview is clear{% endif %}</h2>
+        <p>{% if high_alerts %}{{ high_alerts }} high-severity alert{{ high_alerts|pluralize }} open · {{ pending_count }} pending approval{{ pending_count|pluralize }}{% elif pending_count %}{{ pending_count }} account{{ pending_count|pluralize }} awaiting an administrator decision{% else %}No high-severity alerts or pending registrations right now.{% endif %}</p>
+      </div>
+      <nav class="dash-briefing-actions" aria-label="Priority actions">
+        {% if high_alerts %}<a href="{% url 'alert_list' %}">Review alerts →</a>{% endif %}
+        {% if pending_count %}<a href="{% url 'pending_users' %}">Review users →</a>{% endif %}
+        {% if not high_alerts and not pending_count %}<a href="{% url 'audit_log_list' %}">Review audit trail →</a>{% endif %}
+      </nav>
+    </section>
+
     <section class="dash-stat-grid" id="overview" aria-label="System overview">
       <article class="dash-stat-card">
         <span class="dash-stat-icon">🔐</span>
         <span class="dash-stat-label">Active User Sessions</span>
         <strong class="dash-stat-number">{{ active_sessions }}</strong>
-        <span class="dash-live"><span class="dash-live-dot"></span>Live</span>
+        <span class="dash-stat-note">Current unexpired sessions</span>
       </article>
       <article class="dash-stat-card dash-stat-card--folders">
         <span class="dash-stat-icon">📁</span>
-        <span class="dash-stat-label">Monitored Folders</span>
+        <span class="dash-stat-label">Protected Folders</span>
         <strong class="dash-stat-number">{{ folders_count }}</strong>
         <span class="dash-stat-note">Protected folders</span>
       </article>
@@ -192,7 +219,7 @@
     <section class="dash-middle" id="logs">
       <article class="dash-card">
         <div class="dash-card-header">
-          <h2>📡 File Monitoring &amp; Real-Time Event Log</h2>
+          <h2>📡 Security Activity</h2>
           <a href="{% url 'audit_log_list' %}">View full log →</a>
         </div>
         <div class="dash-table-wrap">

@@ -1,11 +1,6 @@
 
 import base64
-import hashlib
-import hmac
 import io
-import logging
-import secrets
-import time
 
 import pyotp
 import qrcode
@@ -22,10 +17,7 @@ from django.shortcuts import redirect, render, get_object_or_404
 from django.http import HttpResponseForbidden
 from django.http import FileResponse, HttpResponse, HttpResponseNotAllowed
 from django.contrib.auth.password_validation import validate_password
-from django.conf import settings
-from django.core.cache import cache
 from django.core.exceptions import ValidationError
-from django.core.mail import send_mail
 from django.db.models import Count
 from django.views.decorators.http import require_POST
 from functools import wraps
@@ -44,119 +36,6 @@ import mimetypes
 
 
 User = get_user_model()
-logger = logging.getLogger(__name__)
-
-EMAIL_OTP_LIFETIME_SECONDS = 5 * 60
-EMAIL_OTP_RESEND_COOLDOWN_SECONDS = 60
-EMAIL_OTP_MAX_SENDS = 5
-
-
-def _email_otp_digest(request, user, code):
-    message = f"{user.pk}:{request.session.session_key}:{code}".encode("utf-8")
-    return hmac.new(settings.SECRET_KEY.encode("utf-8"), message, hashlib.sha256).hexdigest()
-
-
-def _email_otp_cache_key(user):
-    return f"sentrytrace:mfa-email-otp:{user.pk}"
-
-
-def _email_otp_rate_key(user, action):
-    return f"sentrytrace:mfa-email-{action}:{user.pk}"
-
-
-def _email_otp_limited(user, action):
-    return (cache.get(_email_otp_rate_key(user, action), 0) or 0) >= 5
-
-
-def _record_email_otp_attempt(user, action):
-    key = _email_otp_rate_key(user, action)
-    if not cache.add(key, 1, timeout=5 * 60):
-        try:
-            cache.incr(key)
-        except ValueError:
-            cache.set(key, 1, timeout=5 * 60)
-
-
-def _send_email_otp(request, user):
-    """Send an OTP without retaining its plaintext in the session or logs."""
-    now = int(time.time())
-    sent_at = int(request.session.get("mfa_email_otp_sent_at", 0))
-    send_count = int(request.session.get("mfa_email_otp_send_count", 0))
-    if sent_at and now - sent_at < EMAIL_OTP_RESEND_COOLDOWN_SECONDS:
-        return "cooldown"
-    if (send_count >= EMAIL_OTP_MAX_SENDS or is_rate_limited(request, user.username, "mfa_email_send")
-            or _email_otp_limited(user, "sends")):
-        return "limited"
-    if not user.email:
-        return "unavailable"
-    if (settings.EMAIL_BACKEND == "django.core.mail.backends.smtp.EmailBackend"
-            and not settings.EMAIL_HOST):
-        return "not_configured"
-
-    code = f"{secrets.randbelow(1_000_000):06d}"
-    # A newly generated code invalidates any still-live code for this account,
-    # including one issued to another session.
-    cache.delete(_email_otp_cache_key(user))
-    try:
-        sent = send_mail(
-            "Your SentryTrace verification code",
-            f"Your SentryTrace verification code is {code}. It expires in five minutes and can only be used once.",
-            settings.DEFAULT_FROM_EMAIL,
-            [user.email],
-            fail_silently=False,
-        )
-    except Exception as exc:
-        # Do not log message content, recipient details, or the OTP.
-        logger.warning("Email OTP delivery failed (exception type: %s).", type(exc).__name__)
-        return "delivery_failed"
-    if not sent:
-        return "delivery_failed"
-
-    # A successful resend replaces the only valid challenge.
-    cache.set(_email_otp_cache_key(user), {
-        "digest": _email_otp_digest(request, user, code),
-        "session_key": request.session.session_key,
-    }, timeout=EMAIL_OTP_LIFETIME_SECONDS)
-    request.session["mfa_email_otp_expires_at"] = now + EMAIL_OTP_LIFETIME_SECONDS
-    request.session["mfa_email_otp_sent_at"] = now
-    request.session["mfa_email_otp_send_count"] = send_count + 1
-    _record_email_otp_attempt(user, "sends")
-    record_failed_attempt(request, user.username, "mfa_email_send")
-    return "sent"
-
-
-def _email_send_error(result):
-    if result == "not_configured":
-        return "Email OTP is not configured. Set SENTRYTRACE_EMAIL_HOST and SMTP settings, then restart SentryTrace."
-    if result == "delivery_failed":
-        return "Email delivery failed. Check the SMTP host, port, credentials, and TLS settings, then request a new code."
-    if result == "unavailable":
-        return "No registered email address is available for this account. Contact an administrator."
-    if result == "limited":
-        return "Email verification requests are temporarily limited. Try again later."
-    if result == "cooldown":
-        return "Please wait one minute before requesting another code."
-    return "We could not send a verification code. Check the SMTP configuration and try again."
-
-
-def _clear_email_otp(request, *, clear_pending=True):
-    user = getattr(request, "user", None)
-    if user is not None and getattr(user, "is_authenticated", False):
-        cache.delete(_email_otp_cache_key(user))
-    keys = ["mfa_email_otp_expires_at", "mfa_email_otp_sent_at", "mfa_email_otp_send_count"]
-    if clear_pending:
-        keys.append("mfa_pending_method")
-    for key in keys:
-        request.session.pop(key, None)
-
-
-def _masked_email(email):
-    local, separator, domain = email.partition("@")
-    if not separator:
-        return "your registered email address"
-    return f"{local[:1]}***@{domain}"
-
-
 def _complete_mfa(request, user, *, enrolled=False):
     if enrolled:
         user.mfa_enabled = True
@@ -319,14 +198,9 @@ def login_view(request):
             login(request, user)
             request.session.cycle_key()
             request.session.set_expiry(900)
-            _clear_email_otp(request)
             request.session["mfa_verified"] = False
             record_auth_event("login_password_accepted", request, user)
             clear_failed_attempts(request, username)
-            if user.mfa_enabled and user.mfa_method == "email":
-                result = _send_email_otp(request, user)
-                if result != "sent":
-                    messages.error(request, _email_send_error(result))
             return redirect("mfa_verify")
 
         record_auth_event("login_denied", request, None, f"Username: {username}", outcome="BLOCKED")
@@ -361,96 +235,10 @@ def logout_view(request):
 def mfa_verify_view(request):
     user = request.user
     limiter_name = user.username
-    email_challenge_account = (user.mfa_method == "email" or
-                               request.session.get("mfa_pending_method") == "email")
-    mfa_limited = request.method == "POST" and (
-        is_rate_limited(request, limiter_name, "mfa") or
-        (email_challenge_account and _email_otp_limited(user, "failures"))
-    )
-    if mfa_limited:
+    if request.method == "POST" and is_rate_limited(request, limiter_name, "mfa"):
         record_auth_event("mfa_rate_limited", request, user, outcome="BLOCKED")
         messages.error(request, "Too many invalid codes. Try again in five minutes.")
-        context = {"verification_only": True, "email_otp_pending": user.mfa_method == "email" or
-                   request.session.get("mfa_pending_method") == "email", "email_hint": _masked_email(user.email)}
-        return render(request, "authentication/mfa_verify.html", context, status=429)
-
-    # Let an already verified user change their preferred method from this existing security screen.
-    if request.session.get("mfa_verified") and request.method == "POST" and request.POST.get("change_mfa_method"):
-        selected_method = request.POST.get("mfa_method")
-        if selected_method not in {"authenticator", "email"}:
-            messages.error(request, "Choose a valid MFA method.")
-        elif selected_method == "email":
-            if not user.email:
-                messages.error(request, "A registered email address is required for email verification.")
-            else:
-                request.session["mfa_verified"] = False
-                request.session["mfa_pending_method"] = "email"
-                _clear_email_otp(request)
-                request.session["mfa_pending_method"] = "email"
-                result = _send_email_otp(request, user)
-                if result == "sent":
-                    messages.success(request, "A verification code was sent to your registered email address.")
-                else:
-                    messages.error(request, _email_send_error(result))
-        elif user.totp_secret:
-            _clear_email_otp(request)
-            user.mfa_method = "authenticator"
-            user.save(update_fields=["mfa_method"])
-            messages.success(request, "Google Authenticator is now your preferred MFA method.")
-        else:
-            _clear_email_otp(request)
-            user.mfa_method = "authenticator"
-            user.mfa_enabled = False
-            user.save(update_fields=["mfa_method", "mfa_enabled"])
-            request.session["mfa_verified"] = False
-            request.session.pop("mfa_enrollment_secret", None)
-            messages.info(request, "Set up Google Authenticator to finish changing your MFA method.")
-
-    email_pending = (user.mfa_method == "email" and not request.session.get("mfa_verified")) or \
-                    request.session.get("mfa_pending_method") == "email"
-    if email_pending:
-        if request.method == "POST" and request.POST.get("resend_email_otp"):
-            result = _send_email_otp(request, user)
-            if result == "sent":
-                messages.success(request, "A new verification code was sent.")
-            elif result == "limited":
-                record_auth_event("mfa_email_send_limited", request, user, outcome="BLOCKED")
-            else:
-                if result in {"not_configured", "delivery_failed", "unavailable"}:
-                    record_auth_event("mfa_email_delivery_failed", request, user, outcome="BLOCKED")
-            if result != "sent":
-                messages.error(request, _email_send_error(result))
-        elif request.method == "POST" and request.POST.get("verification_code"):
-            code = request.POST.get("verification_code", "").strip()
-            challenge = cache.get(_email_otp_cache_key(user)) or {}
-            expected = challenge.get("digest", "") if challenge.get("session_key") == request.session.session_key else ""
-            expires_at = int(request.session.get("mfa_email_otp_expires_at", 0))
-            supplied = _email_otp_digest(request, user, code) if len(code) == 6 and code.isdigit() else ""
-            if expected and int(time.time()) < expires_at and hmac.compare_digest(expected, supplied):
-                pending_method = request.session.get("mfa_pending_method")
-                if pending_method == "email":
-                    user.mfa_method = "email"
-                    user.mfa_enabled = True
-                    user.save(update_fields=["mfa_method", "mfa_enabled"])
-                _clear_email_otp(request)
-                if user.status != "active":
-                    logout(request)
-                    return redirect("login")
-                cache.delete(_email_otp_rate_key(user, "failures"))
-                return _complete_mfa(request, user, enrolled=pending_method == "email")
-            record_auth_event("mfa_email_denied", request, user, outcome="BLOCKED")
-            _record_email_otp_attempt(user, "failures")
-            record_failed_attempt(request, limiter_name, "mfa")
-            if expected and int(time.time()) >= expires_at:
-                _clear_email_otp(request, clear_pending=False)
-            messages.error(request, "Invalid or expired verification code. Request a new code and try again.")
-        return render(request, "authentication/mfa_verify.html", {
-            "verification_only": True,
-            "email_otp_pending": True,
-            "email_hint": _masked_email(user.email),
-            "allow_method_change": bool(request.session.get("mfa_verified")),
-            "current_method": user.mfa_method,
-        })
+        return render(request, "authentication/mfa_verify.html", {"verification_only": user.mfa_enabled}, status=429)
 
     if user.mfa_enabled:
         if request.method == "POST":
@@ -465,25 +253,6 @@ def mfa_verify_view(request):
             messages.error(request, "Invalid verification code. Please try again.")
         return render(request, "authentication/mfa_verify.html", {
             "verification_only": True,
-            "current_method": user.mfa_method,
-            "allow_method_change": request.session.get("mfa_verified", False),
-            "already_verified": request.session.get("mfa_verified", False),
-        })
-
-    if request.method == "POST" and request.POST.get("mfa_method") == "email":
-        request.session["mfa_pending_method"] = "email"
-        result = _send_email_otp(request, user)
-        if result == "sent":
-            messages.success(request, "A verification code was sent to your registered email address.")
-        elif result == "limited":
-            record_auth_event("mfa_email_send_limited", request, user, outcome="BLOCKED")
-        else:
-            record_auth_event("mfa_email_delivery_failed", request, user, outcome="BLOCKED")
-        if result != "sent":
-            messages.error(request, _email_send_error(result))
-        return render(request, "authentication/mfa_verify.html", {
-            "verification_only": True, "email_otp_pending": True,
-            "email_hint": _masked_email(user.email),
         })
 
     if not request.session.get("mfa_enrollment_secret"):
@@ -528,13 +297,20 @@ def dashboard_view(request):
         return redirect("admin_dashboard")
 
     if request.user.role_id and request.user.role.role_name.lower() == "auditor":
-        from .models import AccessLog
         return render(request, "dashboards/auditor_dashboard.html", {
             "recent_events": AccessLog.objects.order_by("-event_time")[:10],
             "event_count": AccessLog.objects.count(),
         })
+    visible_folders = visible_folders_for(request.user)
+    folder_rows = [
+        {"folder": folder, "permission": permission_for(request.user, folder)}
+        for folder in visible_folders
+    ]
     return render(request, "authentication/user_dashboard.html", {
-        "visible_folders": visible_folders_for(request.user),
+        "folder_rows": folder_rows,
+        "folder_count": len(folder_rows),
+        "event_count": AccessLog.objects.filter(user=request.user).count(),
+        "recent_events": AccessLog.objects.filter(user=request.user).order_by("-event_time")[:5],
     })
 
 
@@ -615,6 +391,7 @@ def pending_users_view(request):
         "pending_users": pending_users,
         "users": User.objects.select_related("role").order_by("full_name"),
         "roles": Role.objects.order_by("role_name"),
+        "audit_user_ids": set(AccessLog.objects.exclude(user=None).values_list("user_id", flat=True)),
     })
 
 
@@ -707,6 +484,8 @@ def delete_user(request, pk):
         messages.error(request, "You cannot delete your own administrator account.")
     elif user.username == "system":
         messages.error(request, "The system account cannot be deleted.")
+    elif AccessLog.objects.filter(user=user).exists():
+        messages.error(request, "This account has audit history and cannot be deleted. Change its status instead.")
     else:
         username = user.username
         user.delete()

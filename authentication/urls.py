@@ -12,7 +12,7 @@ urlpatterns = [
     # Staff dashboard
     path("dashboard/", views.dashboard_view, name="dashboard"),
 
-    # Administrator dashboard
+    # Administrator board
     path("admin-dashboard/", views.admin_dashboard_view, name="admin_dashboard"),
     path("admin/users/", views.pending_users_view, name="pending_users"),
     path(

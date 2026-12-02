@@ -1,6 +1,4 @@
-import hashlib
 import base64
-import re
 import tempfile
 from pathlib import Path
 from datetime import datetime, timezone as dt_timezone
@@ -12,7 +10,6 @@ from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.core.management import call_command
-from django.core import mail
 
 from audit_logs.integrity import verify_integrity
 from audit_logs.reports import safe_csv_cell
@@ -71,6 +68,15 @@ class SentryTraceFlowTests(TestCase):
         self.assertEqual(user.status, "pending")
         self.assertTrue(user.check_password(data["password"]))
 
+    def test_login_and_registration_pages_render_cyber_illustration(self):
+        image_path = "/static/authentication/cyber-shield.svg"
+        login_page = self.client.get(reverse("login"))
+        register_page = self.client.get(reverse("register"))
+        self.assertContains(login_page, image_path)
+        self.assertContains(register_page, image_path)
+        self.assertContains(login_page, '<body class="auth-page">', html=False)
+        self.assertNotContains(register_page, '<body class="auth-page">', html=False)
+
     def test_pending_account_cannot_log_in(self):
         self.staff.status = "pending"
         self.staff.save(update_fields=["status"])
@@ -90,116 +96,21 @@ class SentryTraceFlowTests(TestCase):
         self.assertRedirects(response, reverse("dashboard"))
         self.assertTrue(self.client.session.get("mfa_verified"))
 
-    def _start_email_mfa_enrollment(self):
-        self.client.post(reverse("login"), {"username": "analyst", "password": "Safe-Test-Password-81!"})
+    def test_email_otp_is_not_available_as_an_mfa_option(self):
+        self.staff.mfa_enabled = False
+        self.staff.save(update_fields=["mfa_enabled"])
+        self.client.force_login(self.staff)
+
         response = self.client.get(reverse("mfa_verify"))
-        self.assertContains(response, "Set up multi-factor security")
-        with patch("authentication.views.secrets.randbelow", return_value=123456):
-            response = self.client.post(reverse("mfa_verify"), {"mfa_method": "email"})
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Verify your email")
-        self.assertEqual(len(mail.outbox), 1)
-        return re.search(r"\b\d{6}\b", mail.outbox[-1].body).group(0)
+        self.assertContains(response, "Set up your authenticator")
+        self.assertNotContains(response, "Choose email verification")
 
-    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
-    def test_email_mfa_enrollment_sends_code_and_requires_verification_before_dashboard(self):
-        self.staff.mfa_enabled = False
-        self.staff.save(update_fields=["mfa_enabled"])
-        code = self._start_email_mfa_enrollment()
-        response = self.client.get(reverse("dashboard"))
-        self.assertRedirects(response, reverse("mfa_verify"))
-        self.assertFalse(self.client.session.get("mfa_verified"))
-
-        response = self.client.post(reverse("mfa_verify"), {"verification_code": code})
-        self.assertRedirects(response, reverse("dashboard"))
-        self.staff.refresh_from_db()
-        self.assertTrue(self.staff.mfa_enabled)
-        self.assertEqual(self.staff.mfa_method, "email")
-        self.assertTrue(self.client.session.get("mfa_verified"))
-        self.assertFalse(AccessLog.objects.filter(details__contains=code).exists())
-
-    @override_settings(
-        EMAIL_BACKEND="django.core.mail.backends.smtp.EmailBackend",
-        EMAIL_HOST="",
-    )
-    def test_email_mfa_explains_when_smtp_is_not_configured(self):
-        self.staff.mfa_enabled = False
-        self.staff.save(update_fields=["mfa_enabled"])
-        self.client.post(reverse("login"), {"username": "analyst", "password": "Safe-Test-Password-81!"})
         response = self.client.post(reverse("mfa_verify"), {"mfa_method": "email"})
-        self.assertContains(response, "Email OTP is not configured")
-
-    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
-    def test_email_mfa_rejects_incorrect_expired_and_reused_codes(self):
-        self.staff.mfa_enabled = False
-        self.staff.save(update_fields=["mfa_enabled"])
-        code = self._start_email_mfa_enrollment()
-        response = self.client.post(reverse("mfa_verify"), {"verification_code": "999999"})
-        self.assertEqual(response.status_code, 200)
-        self.assertFalse(self.client.session.get("mfa_verified"))
-
-        session = self.client.session
-        session["mfa_email_otp_expires_at"] = 1
-        session.save()
-        self.assertEqual(self.client.session.get("mfa_email_otp_expires_at"), 1)
-        response = self.client.post(reverse("mfa_verify"), {"verification_code": code})
-        self.assertEqual(response.status_code, 200, response.get("Location"))
-        self.assertFalse(self.client.session.get("mfa_verified"))
-
-        new_code = self.client.post(reverse("mfa_verify"), {"resend_email_otp": "1"})
-        self.assertEqual(new_code.status_code, 200)
-        current_code = re.search(r"\b\d{6}\b", mail.outbox[-1].body).group(0)
-        self.client.post(reverse("mfa_verify"), {"verification_code": current_code})
-        self.client.post(reverse("logout"))
-        with patch("authentication.views.secrets.randbelow", return_value=777777):
-            self.client.post(reverse("login"), {"username": "analyst", "password": "Safe-Test-Password-81!"})
-        response = self.client.post(reverse("mfa_verify"), {"verification_code": current_code})
-        self.assertEqual(response.status_code, 200)
-        self.assertFalse(self.client.session.get("mfa_verified"))
-
-    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
-    def test_email_mfa_resend_cooldown_invalidates_previous_code(self):
-        self.staff.mfa_enabled = False
-        self.staff.save(update_fields=["mfa_enabled"])
-        old_code = self._start_email_mfa_enrollment()
-        sent_at = self.client.session["mfa_email_otp_sent_at"]
-        with patch("authentication.views.time.time", return_value=sent_at + 61), \
-             patch("authentication.views.secrets.randbelow", return_value=654321):
-            response = self.client.post(reverse("mfa_verify"), {"resend_email_otp": "1"})
-        self.assertContains(response, "A new verification code was sent")
-        new_code = re.search(r"\b\d{6}\b", mail.outbox[-1].body).group(0)
-        self.assertNotEqual(old_code, new_code)
-        response = self.client.post(reverse("mfa_verify"), {"verification_code": old_code})
-        self.assertFalse(self.client.session.get("mfa_verified"))
-        response = self.client.post(reverse("mfa_verify"), {"verification_code": new_code})
-        self.assertRedirects(response, reverse("dashboard"))
-
-    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
-    def test_email_mfa_verification_is_rate_limited(self):
-        self.staff.mfa_enabled = False
-        self.staff.save(update_fields=["mfa_enabled"])
-        self._start_email_mfa_enrollment()
-        for _ in range(5):
-            self.client.post(reverse("mfa_verify"), {"verification_code": "000000"})
-        response = self.client.post(reverse("mfa_verify"), {"verification_code": "000000"})
-        self.assertEqual(response.status_code, 429)
-
-    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
-    def test_existing_authenticator_user_can_switch_to_email_from_mfa_settings(self):
-        self.login_mfa()
-        response = self.client.post(reverse("mfa_verify"), {
-            "change_mfa_method": "1", "mfa_method": "email",
-        })
-        self.assertEqual(response.status_code, 200)
-        self.assertFalse(self.client.session.get("mfa_verified"))
-        self.assertEqual(len(mail.outbox), 1)
-        code = re.search(r"\b\d{6}\b", mail.outbox[-1].body).group(0)
-        response = self.client.post(reverse("mfa_verify"), {"verification_code": code})
-        self.assertRedirects(response, reverse("dashboard"))
+        self.assertContains(response, "Set up your authenticator")
+        self.assertNotContains(response, "Verify your email")
         self.staff.refresh_from_db()
-        self.assertEqual(self.staff.mfa_method, "email")
-        self.assertTrue(self.staff.mfa_enabled)
-        self.assertEqual(self.client.session.get_expiry_age(), 900)
+        self.assertFalse(self.staff.mfa_enabled)
+        self.assertEqual(self.staff.mfa_method, "authenticator")
 
     def test_wrong_totp_is_rejected_and_logged(self):
         self.client.force_login(self.staff)
@@ -278,7 +189,26 @@ class SentryTraceFlowTests(TestCase):
         response = self.client.get(reverse("folder_detail", args=[self.folder.pk]))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "summary.txt")
+        self.assertContains(response, "Copy")
         self.assertEqual(list_files(self.folder), ["summary.txt"])
+
+    def test_researcher_dashboard_shows_folder_summary_and_only_own_activity(self):
+        self.login_mfa()
+        own_event = AccessLog.objects.create(user=self.staff, event_type="dashboard_test_event")
+        other_user = User.objects.create_user(
+            username="other-analyst", email="other@example.test", full_name="Other Analyst",
+            staff_id="ST-OTHER", password="Safe-Other-Password-81!", status="active",
+            role=self.staff_role,
+        )
+        AccessLog.objects.create(user=other_user, event_type="private_other_user_event")
+
+        response = self.client.get(reverse("dashboard"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Projects you can access")
+        self.assertContains(response, "Your audit trail")
+        self.assertEqual(response.context["folder_count"], 2)
+        self.assertEqual(list(response.context["recent_events"]), [own_event])
 
     def test_core_file_helpers_enforce_paths_and_size_limits(self):
         safe = safe_file_path(self.folder, "summary.txt")
@@ -464,9 +394,14 @@ class SentryTraceFlowTests(TestCase):
         session = self.client.session
         session["mfa_verified"] = True
         session.save()
-        self.assertEqual(self.client.get(reverse("admin_dashboard")).status_code, 200)
+        dashboard = self.client.get(reverse("admin_dashboard"))
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertContains(dashboard, "OPERATIONS BRIEFING")
         self.assertEqual(self.client.get(reverse("pending_users")).status_code, 200)
-        self.assertEqual(self.client.get(reverse("admin_access_management")).status_code, 200)
+        access_page = self.client.get(reverse("admin_access_management"))
+        self.assertEqual(access_page.status_code, 200)
+        self.assertContains(access_page, "Copy")
+        self.assertContains(access_page, "can_copy")
         self.assertEqual(self.client.get(reverse("manage_folders")).status_code, 200)
         self.assertEqual(self.client.get(reverse("alert_list")).status_code, 200)
         self.assertEqual(self.client.get(reverse("report_view")).status_code, 200)
@@ -479,16 +414,20 @@ class SentryTraceFlowTests(TestCase):
         session = self.client.session
         session["mfa_verified"] = True
         session.save()
+        access_page = self.client.get(reverse("manage_folders"))
+        self.assertContains(access_page, "Copy")
+        self.assertContains(access_page, "can_copy")
         response = self.client.post(reverse("manage_folders"), {
             "action": "folder_acl_grid", "folder_id": self.folder.pk,
             f"role_{self.staff_role.pk}_can_view": "on",
             f"role_{self.staff_role.pk}_can_edit": "on",
+            f"role_{self.staff_role.pk}_can_copy": "on",
         })
         self.assertRedirects(response, reverse("manage_folders"))
         permission = FolderPermission.objects.get(role=self.staff_role, folder=self.folder)
         self.assertTrue(permission.can_view)
         self.assertTrue(permission.can_edit)
-        self.assertFalse(permission.can_copy)
+        self.assertTrue(permission.can_copy)
 
     def test_admin_creating_folder_creates_real_directory_and_rejects_traversal(self):
         admin = User.objects.create_user(username="folder-admin", email="folder@example.test", full_name="Folder Admin",
@@ -675,6 +614,16 @@ class DeleteUserTests(TestCase):
         self.client.post(reverse("delete_user", args=[target_pk]))
 
         self.assertFalse(User.objects.filter(pk=target_pk).exists())
+
+    def test_admin_cannot_delete_user_with_audit_history(self):
+        self._make_admin_and_login()
+        target = self._make_target_user("target-with-history")
+        AccessLog.objects.create(user=target, event_type="login_success")
+
+        response = self.client.post(reverse("delete_user", args=[target.pk]), follow=True)
+
+        self.assertContains(response, "cannot be deleted")
+        self.assertTrue(User.objects.filter(pk=target.pk).exists())
 
     def test_users_page_shows_delete_button_only_for_eligible_users(self):
         admin = self._make_admin_and_login()

@@ -34,7 +34,6 @@ class UserManager(BaseUserManager):
 class User(AbstractBaseUser):
     MFA_METHOD_CHOICES = [
         ("authenticator", "Google Authenticator"),
-        ("email", "Email verification code"),
     ]
     STATUS_CHOICES = [
         ('pending', 'Pending'),
@@ -210,7 +209,7 @@ class Alert(models.Model):
         ('unauthorized_access', 'Unauthorized Access Attempt'),
         ('admin_access_denied', 'Unauthorized Administrator Page Access'),
         ('rapid_copying', 'Rapid Copying'),
-        ('folder_or', 'Protected Folder or Event'),
+        ('folder_monitor', 'Protected Folder Monitor Event'),
     ]
     SEVERITY_LEVELS = [
         ('low', 'Low'),
