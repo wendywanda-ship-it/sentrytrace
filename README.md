@@ -58,12 +58,12 @@ python manage.py monitor_folders
 | `SENTRYTRACE_CSRF_TRUSTED_ORIGINS` | Optional comma-separated HTTPS origins, including the scheme, for custom domains. |
 | `PROTECTED_DATA_ROOT` | Root directory for protected folders; defaults to `protected_data/`. `SENTRYTRACE_PROTECTED_DATA_ROOT` remains as a supported alias. |
 | `SENTRYTRACE_AUDIT_HEAD_FILE` | External audit checkpoint path; defaults to `.sentrytrace-audit-head` beside the project. Keep it outside database backups and protect it separately. |
-| `SENTRYTRACE_DATABASE_URL` | Optional locally; required with debug off. Supports MySQL (`mysql://...`) and PostgreSQL (`postgresql://...`). |
+| `SENTRYTRACE_DATABASE_URL` | Optional locally; required with debug off. Supports MySQL, PostgreSQL, or an absolute SQLite file URL (`sqlite:////absolute/path/db.sqlite3`) for a single-host demo. |
 | `SENTRYTRACE_DB_CONN_MAX_AGE` | Persistent MySQL/PostgreSQL connection age in seconds (default 60). |
 | `SENTRYTRACE_TEST_DATABASE_NAME` | Optional existing MySQL test database name, for PythonAnywhere where test databases must be created in advance. |
 | `SENTRYTRACE_REDIS_URL` | Optional shared Redis cache for rate limits and watcher suppression. |
 
-When debug is off, Django requires a database URL and host allowlist, then enables HTTPS redirect, secure session/CSRF cookies, HSTS, content-type sniffing protection, and a same-origin referrer policy. The PythonAnywhere WSGI template trusts its HTTPS proxy header. SQLite remains the local development default.
+When debug is off, Django requires a database URL and host allowlist, then enables HTTPS redirect, secure session/CSRF cookies, HSTS, content-type sniffing protection, and a same-origin referrer policy. The PythonAnywhere WSGI template trusts its HTTPS proxy header. SQLite is supported for local development and a single-host demo; use managed MySQL or PostgreSQL for production workloads with concurrent writes or higher availability needs.
 
 MFA currently supports authenticator-app TOTP only. SMTP/email OTP configuration is not used by the application.
 
@@ -83,7 +83,7 @@ python manage.py test
 
 ## Deploying on PythonAnywhere
 
-SentryTrace is a Django WSGI application. The repository includes a Python 3.13 version marker and a copyable WSGI entry point at [`deploy/pythonanywhere_wsgi.py`](./deploy/pythonanywhere_wsgi.py). PythonAnywhere's current `innit` system image supports Python 3.13; Django 6.1 requires Python 3.12 or newer. If your account is on the older `haggis` image, switch to a compatible system image before deploying. PythonAnywhere's managed MySQL is the recommended production database; check your account's plan because MySQL is not available on all free accounts. Do not upload the local `db.sqlite3` or its backups as a production database.
+SentryTrace is a Django WSGI application. The repository includes a Python 3.13 version marker and a copyable WSGI entry point at [`deploy/pythonanywhere_wsgi.py`](./deploy/pythonanywhere_wsgi.py). PythonAnywhere's current `innit` system image supports Python 3.13; Django 6.1 requires Python 3.12 or newer. If your account is on the older `haggis` image, switch to a compatible system image before deploying. Managed MySQL/PostgreSQL is recommended for production workloads; the single-file SQLite option below is intended for a free-plan demo. Do not upload the local `db.sqlite3` or its backups.
 
 ### 1. Publish the deployment changes
 
@@ -110,9 +110,9 @@ python -m pip install -r requirements.txt
 
 In the PythonAnywhere **Web** tab, choose **Manual configuration** and Python 3.13. Set the virtualenv to `/home/<username>/.virtualenvs/sentrytrace-venv`, and set the source code and working directory to `/home/<username>/SentryTrace`.
 
-### 3. Create and protect production configuration
+### 3. Create and protect deployment configuration
 
-In the MySQL tab, create a database named `sentrytrace`, set its password, and note the username and hostname shown there. PythonAnywhere's full database name includes the account name, for example `yourusername$sentrytrace`. Copy the example and edit it:
+For a free-plan demo, use a persistent SQLite database outside the checkout. For a paid plan, create a managed MySQL or PostgreSQL database instead. Copy the example and edit it:
 
 ```bash
 cd ~/SentryTrace
@@ -133,7 +133,7 @@ SENTRYTRACE_DEBUG=false
 SENTRYTRACE_SECRET_KEY=<the-generated-secret>
 SENTRYTRACE_ALLOWED_HOSTS=yourusername.pythonanywhere.com
 SENTRYTRACE_CSRF_TRUSTED_ORIGINS=https://yourusername.pythonanywhere.com
-SENTRYTRACE_DATABASE_URL=mysql://yourusername:<url-encoded-password>@<mysql-host>/yourusername%24sentrytrace
+SENTRYTRACE_DATABASE_URL=sqlite:////home/yourusername/.local/share/sentrytrace/db.sqlite3
 SENTRYTRACE_DB_CONN_MAX_AGE=60
 SENTRYTRACE_AUDIT_HEAD_FILE=/home/yourusername/.sentrytrace-audit-head
 PROTECTED_DATA_ROOT=/home/yourusername/SentryTrace/protected_data
@@ -146,7 +146,7 @@ cd ~/SentryTrace
 set -a; source .env; set +a
 ```
 
-The WSGI entry point verifies that the project directory exists. Production settings fail with explicit configuration errors if the secret key, allowed hosts, or `SENTRYTRACE_DATABASE_URL` is missing. You may set variables in the WSGI environment instead of `.env`, but do not enable debug mode on a public site.
+Create the SQLite parent directory before migrating: `mkdir -p ~/.local/share/sentrytrace`. The WSGI entry point verifies that the project directory exists. Settings fail with explicit configuration errors if the secret key, allowed hosts, or `SENTRYTRACE_DATABASE_URL` is missing. You may set variables in the WSGI environment instead of `.env`, but do not enable debug mode on a public site.
 
 ### 4. Prepare the database and static assets
 

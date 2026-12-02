@@ -101,7 +101,7 @@ DATABASES = {
 database_url = os.environ.get('SENTRYTRACE_DATABASE_URL', '').strip()
 if not DEBUG and not database_url:
     raise ImproperlyConfigured(
-        'Set SENTRYTRACE_DATABASE_URL to a production MySQL or PostgreSQL database.'
+        'Set SENTRYTRACE_DATABASE_URL to a production database.'
     )
 if database_url:
     try:
@@ -119,12 +119,24 @@ if database_url:
         raise ImproperlyConfigured('SENTRYTRACE_DB_CONN_MAX_AGE must be an integer.') from exc
     if db_conn_max_age < 0:
         raise ImproperlyConfigured('SENTRYTRACE_DB_CONN_MAX_AGE cannot be negative.')
-    if not all((db_name, db_user, db_host)):
+    if db_url.scheme == 'sqlite':
+        # SQLite URLs must name an absolute file path, e.g.
+        # sqlite:////home/wanda/.local/share/sentrytrace/db.sqlite3
+        sqlite_path = '/' + unquote(db_url.path).lstrip('/')
+        if db_url.netloc or not sqlite_path or sqlite_path == '/':
+            raise ImproperlyConfigured(
+                'SENTRYTRACE_DATABASE_URL SQLite URLs must use an absolute file path.'
+            )
+        DATABASES['default'] = {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': sqlite_path,
+            'OPTIONS': {'timeout': 20},
+        }
+    elif not all((db_name, db_user, db_host)):
         raise ImproperlyConfigured(
             'SENTRYTRACE_DATABASE_URL must include a database name, user, and host.'
         )
-
-    if db_url.scheme in {'postgres', 'postgresql'}:
+    elif db_url.scheme in {'postgres', 'postgresql'}:
         DATABASES['default'] = {
             'ENGINE': 'django.db.backends.postgresql',
             'NAME': db_name,
@@ -150,7 +162,7 @@ if database_url:
         }
     else:
         raise ImproperlyConfigured(
-            'SENTRYTRACE_DATABASE_URL must use a MySQL or PostgreSQL URL.'
+            'SENTRYTRACE_DATABASE_URL must use SQLite, MySQL, or PostgreSQL.'
         )
 
 test_database_name = os.environ.get('SENTRYTRACE_TEST_DATABASE_NAME', '').strip()
